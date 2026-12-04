@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter
+from threading import Event, Lock, Thread
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
+from app.db.session import SessionLocal
 
 from app.ingestion.benchmark_trace import record_step
 from app.core.config import settings
@@ -22,7 +24,7 @@ from app.ingestion.claims import (
     recover_creating_snapshot,
     recover_deleting_snapshot,
 )
-from app.ingestion.coordination import lease_deadline
+from app.ingestion.coordination import HEARTBEAT_STALE, LEASE, lease_deadline
 from app.ingestion.graph_store import current_epoch_edge_ids, delete_edges_outside_expected, publish_graph_epoch, write_graph
 from app.ingestion.inclusion import is_indexed_blob
 from app.ingestion.materialize import adopt_or_promote_tree, read_commit_blobs, write_detached_tree
@@ -235,7 +237,32 @@ def _finish_generation(
     graph_session,
 ) -> None:
     finish_started = perf_counter()
+    heartbeat_stop = Event()
+    heartbeat_state = {
+        "ownership_error": None,
+        "heartbeat_error": None,
+        "transient_error": None,
+        "last_success": monotonic(),
+        "lock": Lock(),
+    }
+    heartbeat_thread = Thread(
+        target=_lease_heartbeat_worker,
+        args=(repository_id, owner, epoch, heartbeat_stop, heartbeat_state),
+        name=f"refresh-heartbeat-{repository_id}",
+        daemon=True,
+    )
+    def renew_and_check() -> None:
+        _renew_lease_and_record(
+            db, repository_id, owner, epoch, heartbeat_state
+        )
+
     try:
+        # Establish a fresh lease before entering potentially long snapshot work.
+        _renew_lease_and_record(
+            None, repository_id, owner, epoch, heartbeat_state
+        )
+        heartbeat_thread.start()
+
         revision = db.get(SourceRevision, revision_key)
         if snapshot_mode == "create":
             creating = Path(revision.creating_path)
@@ -262,7 +289,7 @@ def _finish_generation(
         t = perf_counter()
         validate_worktree_bytes(git_dir, commit_sha, Path(revision.snapshot_path), blobs)
         record_step("ingest.validate_published_worktree", t)
-        _renew_lease(db, repository_id, owner, epoch, datetime.utcnow())
+        renew()
         cache = None
         if snapshot_root is not None:
             cache = ParseCache(Path(snapshot_root).parent / "parse-cache" / repository_id)
@@ -274,7 +301,7 @@ def _finish_generation(
             blobs,
             fingerprint,
             generation_key,
-            on_progress=lambda: _renew_lease(db, repository_id, owner, epoch, datetime.utcnow()),
+            on_progress=renew_and_check,
             cache=cache,
             progressive=progressive,
         )
@@ -287,7 +314,7 @@ def _finish_generation(
             edges=len(draft.edges),
             progressive=progressive,
         )
-        renew = lambda: _renew_lease(db, repository_id, owner, epoch, datetime.utcnow())
+        renew = renew_and_check
         t = perf_counter()
         write_draft(db, repository_id, generation_key, fingerprint, draft, on_progress=renew)
         record_step("ingest.write_draft_postgres", t)
@@ -338,7 +365,7 @@ def _finish_generation(
             t = perf_counter()
             ensure_collection(qdrant_url, collection, vector_dimensions)
             record_step("ingest.qdrant_ensure_collection", t, collection=collection)
-            renew_embed = lambda: _renew_lease(db, repository_id, owner, epoch, datetime.utcnow())
+            renew_embed = renew
             t = perf_counter()
             batch_index = _embed_and_upsert_batches(
                 qdrant_url,
@@ -378,7 +405,7 @@ def _finish_generation(
         t = perf_counter()
         publish_graph_epoch(graph_session, generation_key, epoch)
         record_step("ingest.neo4j_publish_graph_epoch", t)
-        _renew_lease(db, repository_id, owner, epoch, datetime.utcnow())
+        renew()
         t = perf_counter()
         activate_generation(db, repository_id, generation_key, owner, epoch, datetime.utcnow())
         record_step("ingest.activate_generation_postgres", t)
@@ -422,7 +449,7 @@ def _finish_generation(
                 embed,
                 draft,
                 draft.deferred_chunks,
-                lambda: None,
+                renew,
                 deferred_stats,
                 db,
                 generation_key,
@@ -472,9 +499,13 @@ def _finish_generation(
                 deferred_pending=len(draft.deferred_chunks),
                 vectors_required_before_activate=settings.embed_catalogue_before_activate,
             )
+        _check_lease_heartbeat(heartbeat_state)
         db.commit()
         record_step("ingest.finish_generation_success_total", finish_started)
     except Exception:
+        heartbeat_stop.set()
+        if heartbeat_thread.ident is not None:
+            heartbeat_thread.join(timeout=10)
         db.rollback()
         revision = db.get(SourceRevision, revision_key)
         if revision is not None and revision.snapshot_state == "creating" and revision.creation_owner == owner:
@@ -482,6 +513,10 @@ def _finish_generation(
             db.commit()
         _fail_if_owner(db, repository_id, generation_key, owner, epoch)
         raise
+    finally:
+        heartbeat_stop.set()
+        if heartbeat_thread.ident is not None:
+            heartbeat_thread.join(timeout=10)
 
 
 def _store_deferred_chunk_rows(
@@ -631,15 +666,121 @@ def adopt_expired_refresh(db: Session, repository_id: str, owner: str, now: date
     return repository.refresh_epoch
 
 
-def _renew_lease(db: Session, repository_id: str, owner: str, epoch: int, now: datetime) -> None:
-    repository = db.query(Repository).filter(Repository.id == repository_id).with_for_update().one()
-    if repository.refresh_owner != owner or repository.refresh_epoch != epoch:
-        raise GenerationWriteError("refresh owner no longer holds this generation")
-    if repository.refresh_lease_expires_at and repository.refresh_lease_expires_at <= now:
-        raise GenerationWriteError("refresh lease has expired")
-    repository.refresh_heartbeat_at = now
-    repository.refresh_lease_expires_at = lease_deadline(now)
-    db.flush()
+def _renew_lease(
+    db: Session,
+    repository_id: str,
+    owner: str,
+    epoch: int,
+    now: datetime,
+) -> None:
+    with SessionLocal() as lease_db:
+        result = lease_db.execute(
+            update(Repository)
+            .where(
+                Repository.id == repository_id,
+                Repository.refresh_state == "running",
+                Repository.refresh_owner == owner,
+                Repository.refresh_epoch == epoch,
+                Repository.refresh_lease_expires_at > now,
+            )
+            .values(
+                refresh_heartbeat_at=now,
+                refresh_lease_expires_at=lease_deadline(now),
+            )
+        )
+
+        if result.rowcount != 1:
+            lease_db.rollback()
+            raise GenerationWriteError(
+                "refresh lease expired or ownership was lost"
+            )
+
+        lease_db.commit()
+
+
+
+def _record_lease_success(state: dict) -> None:
+    """Record a successful renewal from either the main or heartbeat thread."""
+    lock = state.get("lock")
+    if lock is None:
+        state["last_success"] = monotonic()
+        return
+    with lock:
+        state["last_success"] = monotonic()
+
+
+def _seconds_since_lease_success(state: dict) -> float:
+    """Read the shared last-success timestamp safely."""
+    lock = state.get("lock")
+    if lock is None:
+        last_success = state.setdefault("last_success", monotonic())
+    else:
+        with lock:
+            last_success = state.setdefault("last_success", monotonic())
+    return monotonic() - last_success
+
+
+def _heartbeat_failure_after_seconds() -> float:
+    """Leave the configured stale-heartbeat margin before lease expiry."""
+    return max(
+        0.0, LEASE.total_seconds() - HEARTBEAT_STALE.total_seconds()
+    )
+
+
+def _renew_lease_and_record(
+    db: Session,
+    repository_id: str,
+    owner: str,
+    epoch: int,
+    state: dict,
+) -> None:
+    """Renew only while healthy, then update the shared success timestamp."""
+    _check_lease_heartbeat(state)
+    _renew_lease(db, repository_id, owner, epoch, datetime.utcnow())
+    _record_lease_success(state)
+
+
+def _lease_heartbeat_worker(
+    repository_id: str,
+    owner: str,
+    epoch: int,
+    stop_event: Event,
+    state: dict,
+    interval_seconds: int = 60,
+) -> None:
+    """Renew the refresh lease independently during blocking ingestion work."""
+    state.setdefault("last_success", monotonic())
+    failure_after = _heartbeat_failure_after_seconds()
+
+    while not stop_event.wait(interval_seconds):
+        try:
+            _renew_lease(None, repository_id, owner, epoch, datetime.utcnow())
+        except GenerationWriteError as exc:
+            state["ownership_error"] = exc
+            return
+        except Exception as exc:
+            state["transient_error"] = exc
+            # Stop ingestion before the lease can become stale.
+            if _seconds_since_lease_success(state) >= failure_after:
+                state["heartbeat_error"] = exc
+                return
+        else:
+            _record_lease_success(state)
+            state["transient_error"] = None
+
+
+def _check_lease_heartbeat(state: dict) -> None:
+    error = state.get("ownership_error")
+    if error is not None:
+        raise GenerationWriteError(
+            f"refresh lease ownership was lost: {error}"
+        ) from error
+
+    error = state.get("heartbeat_error")
+    if error is not None:
+        raise GenerationWriteError(
+            f"refresh lease could not be renewed: {error}"
+        ) from error
 
 
 def _lost_ownership(db: Session, repository_id: str, owner: str, epoch: int) -> bool:
