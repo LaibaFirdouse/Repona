@@ -38,7 +38,7 @@ ENV PYTHONPATH=/app/backend \
 USER repona
 
 # Pre-download the embedding model.
-ARG EMBEDDING_MODEL=Alibaba-NLP/gte-modernbert-base
+ARG EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 ENV EMBEDDING_MODEL=${EMBEDDING_MODEL}
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('${EMBEDDING_MODEL}')"
 
