@@ -8,7 +8,7 @@ class EmbeddingDimensionError(RuntimeError):
 class EmbeddingService:
     """Loads one sentence-transformer and embeds question and chunk text."""
 
-    DEFAULT_MODEL = "Alibaba-NLP/gte-modernbert-base"
+    DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
     def __init__(
         self,

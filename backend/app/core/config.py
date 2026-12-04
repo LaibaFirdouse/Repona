@@ -50,11 +50,11 @@ class Settings:
     app_version: str = os.getenv("APP_VERSION", "0.1.0")
     api_v1_prefix: str = os.getenv("API_V1_PREFIX", "/api/v1")
     database_url: str = _database_url_from_env()
-    llm_provider: str = os.getenv("LLM_PROVIDER", "cursor").strip().lower()
+    llm_provider: str = os.getenv("LLM_PROVIDER", "openrouter").strip().lower()
     grok_api_key: str = os.getenv("XAI_API_KEY", "")
     grok_model: str = os.getenv("GROK_MODEL", "grok-4.1-fast")
     grok_timeout: float = _get_float_env("GROK_TIMEOUT", 60.0)
-    
+
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_model: str = os.getenv(
         "GROQ_MODEL",
@@ -68,11 +68,11 @@ class Settings:
 
     openrouter_model: str = os.getenv(
         "OPENROUTER_MODEL",
-        "openai/gpt-4o-mini",
+        "cohere/north-mini-code:free",
     )
 
     openrouter_timeout: float = _get_float_env(
-        "OPENROUTER_TIMEOUT", 60.0
+        "OPENROUTER_TIMEOUT", 180.0
     )
     ollama_base_url: str = os.getenv(
         "OLLAMA_BASE_URL",
@@ -122,8 +122,8 @@ class Settings:
     # transformers>=4.48). Changing model, dimensions or revision gives new generations their own
     # Qdrant collection; existing generations need re-indexing to use vectors again.
     # Fallback: EMBEDDING_MODEL=all-MiniLM-L6-v2 EMBEDDING_DIMENSIONS=384 (faster, weaker on code).
-    embedding_model: str = os.getenv("EMBEDDING_MODEL", "Alibaba-NLP/gte-modernbert-base").strip()
-    embedding_dimensions: int = _get_int_env("EMBEDDING_DIMENSIONS", 768)
+    embedding_model: str = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2").strip()
+    embedding_dimensions: int = _get_int_env("EMBEDDING_DIMENSIONS", 384)
     embedding_model_revision: str = os.getenv("EMBEDDING_MODEL_REVISION", "unversioned").strip() or "unversioned"
     # Tokens per chunk sent to the model; chunks are ~2 KB (MAX_CHUNK_BYTES) so 512 keeps nearly all of each.
     embedding_max_seq_length: int = _get_int_env("EMBEDDING_MAX_SEQ_LENGTH", 512)
@@ -162,7 +162,7 @@ class Settings:
     trace_anchor_graph_hops: int = _get_int_env("TRACE_ANCHOR_GRAPH_HOPS", 2)
     trace_anchor_out_degree_enabled: bool = _get_bool_env("TRACE_ANCHOR_OUT_DEGREE_ENABLED", False)
     trace_anchor_out_degree_limit: int = _get_int_env("TRACE_ANCHOR_OUT_DEGREE_LIMIT", 4)
-    debug: bool = _get_bool_env("DEBUG", True)
+    debug: bool = _get_bool_env("DEBUG", False)
     rate_limit_enabled: bool = _get_bool_env("RATE_LIMIT_ENABLED", True)
     rate_limit_trust_proxy: bool = _get_bool_env("RATE_LIMIT_TRUST_PROXY", False)
     rate_limit_ask_per_minute: int = _get_int_env("RATE_LIMIT_ASK_PER_MINUTE", 12)

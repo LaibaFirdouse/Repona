@@ -28,7 +28,7 @@ USER repona
 # Embedding model used at query/index time, downloaded at build time so the first ask is not cold.
 # To use another model, build with --build-arg EMBEDDING_MODEL=... and set EMBEDDING_DIMENSIONS to match.
 # Qwen tokenizer is not warmed here: default LLM_PROVIDER is cursor, which budgets with a byte estimate.
-ARG EMBEDDING_MODEL=Alibaba-NLP/gte-modernbert-base
+ARG EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 ENV EMBEDDING_MODEL=${EMBEDDING_MODEL}
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('${EMBEDDING_MODEL}')"
 

@@ -38,7 +38,9 @@ ENV PYTHONPATH=/app/backend \
 USER repona
 
 # Pre-download the embedding model.
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+ARG EMBEDDING_MODEL=Alibaba-NLP/gte-modernbert-base
+ENV EMBEDDING_MODEL=${EMBEDDING_MODEL}
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('${EMBEDDING_MODEL}')"
 
 # Cursor Agent is optional.
 ARG INSTALL_CURSOR_AGENT=false

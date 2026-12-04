@@ -289,7 +289,7 @@ def _finish_generation(
         t = perf_counter()
         validate_worktree_bytes(git_dir, commit_sha, Path(revision.snapshot_path), blobs)
         record_step("ingest.validate_published_worktree", t)
-        renew()
+        renew_and_check()
         cache = None
         if snapshot_root is not None:
             cache = ParseCache(Path(snapshot_root).parent / "parse-cache" / repository_id)

@@ -21,6 +21,9 @@ services:
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-cohere/north-mini-code:free}
       OPENROUTER_TIMEOUT: ${OPENROUTER_TIMEOUT:-180}
       OPENROUTER_APP_NAME: ${OPENROUTER_APP_NAME:-Repona}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
+      EMBEDDING_MODEL_REVISION: ${EMBEDDING_MODEL_REVISION:-unversioned}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_TEMPERATURE: ${OPENAI_TEMPERATURE:-0.2}
@@ -86,13 +89,13 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: repo_intelligence
+      POSTGRES_DB: repona
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres -d repo_intelligence" ]
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d repona" ]
       interval: 10s
       timeout: 5s
       retries: 5
