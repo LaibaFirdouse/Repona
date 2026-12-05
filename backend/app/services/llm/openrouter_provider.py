@@ -4,6 +4,9 @@ import json
 import os
 import urllib.error
 import urllib.request
+import logging
+logger = logging.getLogger(__name__)
+
 
 from app.core.config import settings
 from app.services.llm.base import BaseLLMProvider, LLMProviderError
@@ -112,6 +115,30 @@ class OpenRouterProvider(BaseLLMProvider):
                     response.read().decode("utf-8")
                 )
 
+        except urllib.error.HTTPError as exc:
+            failure_kind = {
+                400: "REQUEST_REJECTED",
+                401: "AUTHENTICATION_FAILURE",
+                402: "INSUFFICIENT_CREDITS",
+                403: "AUTHENTICATION_FAILURE",
+                404: "MODEL_UNAVAILABLE",
+                429: "RATE_LIMITED",
+            }.get(
+                exc.code,
+                "PROVIDER_ERROR",
+            )
+
+            logger.warning(
+                "OpenRouter request failed: status=%s failure_kind=%s",
+                exc.code,
+                failure_kind,
+            )
+
+            raise LLMProviderError(
+                "the model provider is unavailable",
+                failure_kind=failure_kind,
+            ) from None
+
         except (
             OSError,
             urllib.error.URLError,
@@ -120,7 +147,8 @@ class OpenRouterProvider(BaseLLMProvider):
             TimeoutError,
         ):
             raise LLMProviderError(
-                "the model provider is unavailable"
+                "the model provider is unavailable",
+                failure_kind="CONNECTION_ERROR",
             ) from None
 
         if not isinstance(body, dict):

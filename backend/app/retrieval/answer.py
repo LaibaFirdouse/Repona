@@ -1309,7 +1309,7 @@ class AnswerService:
                 claims_payload = turn.claims
             if not claims_payload:
                 claims_payload = collect_model_claims(
-                    final_system_message,
+                    system_message,
                     packet,
                     settings.openai_max_output_tokens,
                     complete_fn,
@@ -1341,66 +1341,11 @@ class AnswerService:
                     },
                 )
             model_claims = claims
-            audit_only_response = claims_before_audit > 0 and not kept
-            pack_thin = loaded_needs_more_bodies(loaded_for_answer, min_bodies=2)
-            if (
-                not kept
-                and audit_only_response
-                and pack_thin
-                and allow_more
-                and settings.answer_retry_on_audit_only
-            ):
-                if trace is not None:
-                    trace["audit_triggered_more_evidence"] = True
-                recovery_graph, recovery_hops = self._open_trace_anchor_graph(retrieval)
-                try:
-                    recovery_choices = fetch_audit_recovery_choices(
-                        db,
-                        generation,
-                        question=search_question,
-                        loaded=loaded_for_answer,
-                        prefer_implementation=prefer_impl,
-                        allow_overview=pack_for_overview,
-                        limit=span_limit + settings.answer_overview_span_bonus,
-                        intent=retrieval.intent,
-                        graph_session=recovery_graph,
-                        graph_hops=recovery_hops,
-                    )
-                finally:
-                    self._close_trace_anchor_graph(recovery_graph)
-                if recovery_choices:
-                    recovery_choices = expand_spans_with_sibling_bodies(
-                        db, generation.id, recovery_choices, max_added=16
-                    )
-                    recovery_loaded = _load_span_text(db, generation.id, revision, recovery_choices, blobs)
-                    loaded_for_answer = _merge_loaded_spans(recovery_loaded, loaded_for_answer)
-                    loaded_for_answer = deprioritize_thin_spans(loaded_for_answer)
-                    dialog_notes.append(
-                        "The first draft only described missing context; retrying with fuller excerpts."
-                    )
-                    continue
-                if trace is not None:
-                    trace["audit_recovery_no_chunks"] = True
+            fallback = []
             if not kept and trace_plan is not None:
                 fallback = partial_trace_claims(
                     trace_plan,
                     [span for span in packed.spans if isinstance(span, dict)],
-                )
-                if fallback:
-                    kept, citations_valid = review_claims(fallback, valid_ids)
-                    if require_impl_support:
-                        kept, impl_supported = review_implementation_support(
-                            kept,
-                            [span for span in packed.spans if isinstance(span, dict)],
-                            require_implementation=True,
-                        )
-                        if not impl_supported:
-                            citations_valid = False
-                    if kept and trace is not None:
-                        trace["execution_trace_partial_fallback"] = True
-            if not kept:
-                failure_message = (
-                    INSUFFICIENT_EVIDENCE if audit_only_response and pack_thin else NO_CITED_CLAIM
                 )
                 if fallback:
                     kept, citations_valid = review_claims(fallback, valid_ids)
